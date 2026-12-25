@@ -1,0 +1,159 @@
+{
+ "alphas": [
+  1.0,
+  0.9,
+  0.8,
+  0.7,
+  0.6,
+  0.5
+ ],
+ "smoothing": 10.0,
+ "candidates": 100,
+ "global_mean_p_pos": 0.7582503660026401,
+ "corr_stars_vs_text_sentiment": 0.9574173986499931,
+ "mismatch_products_ge4stars_sentiment_lt_0_6": 0,
+ "candidate_seconds": 77.75,
+ "alpha_sweep": [
+  {
+   "alpha": 1.0,
+   "tune": {
+    "precisionAtK": 0.007444044764188651,
+    "recallAtK": 0.03946977106287815,
+    "ndcgAtK": 0.023119353755149365,
+    "meanAveragePrecisionAtK": 0.014117977915475635,
+    "users_evaluated": 10008,
+    "catalogue_coverage": 272
+   },
+   "report": {
+    "precisionAtK": 0.007255804643714972,
+    "recallAtK": 0.037803653262270163,
+    "ndcgAtK": 0.023205046235464592,
+    "meanAveragePrecisionAtK": 0.014360398797117816,
+    "users_evaluated": 9992,
+    "catalogue_coverage": 267
+   }
+  },
+  {
+   "alpha": 0.9,
+   "tune": {
+    "precisionAtK": 0.007583932853717029,
+    "recallAtK": 0.04029463065572336,
+    "ndcgAtK": 0.023395501678801958,
+    "meanAveragePrecisionAtK": 0.014215706012917054,
+    "users_evaluated": 10008,
+    "catalogue_coverage": 278
+   },
+   "report": {
+    "precisionAtK": 0.007245796637309848,
+    "recallAtK": 0.03774348608090602,
+    "ndcgAtK": 0.02327993844441322,
+    "meanAveragePrecisionAtK": 0.014459130891258732,
+    "users_evaluated": 9992,
+    "catalogue_coverage": 268
+   }
+  },
+  {
+   "alpha": 0.8,
+   "tune": {
+    "precisionAtK": 0.007543964828137494,
+    "recallAtK": 0.04027381397573401,
+    "ndcgAtK": 0.023389074879475762,
+    "meanAveragePrecisionAtK": 0.014226561085472765,
+    "users_evaluated": 10008,
+    "catalogue_coverage": 280
+   },
+   "report": {
+    "precisionAtK": 0.007225780624499602,
+    "recallAtK": 0.03753248394586465,
+    "ndcgAtK": 0.02324295246646159,
+    "meanAveragePrecisionAtK": 0.01446675594443809,
+    "users_evaluated": 9992,
+    "catalogue_coverage": 274
+   }
+  },
+  {
+   "alpha": 0.7,
+   "tune": {
+    "precisionAtK": 0.007693844924060753,
+    "recallAtK": 0.04116301963862073,
+    "ndcgAtK": 0.023760650556097444,
+    "meanAveragePrecisionAtK": 0.014431498420563125,
+    "users_evaluated": 10008,
+    "catalogue_coverage": 276
+   },
+   "report": {
+    "precisionAtK": 0.007275820656525221,
+    "recallAtK": 0.03798022308956056,
+    "ndcgAtK": 0.023320515302721435,
+    "meanAveragePrecisionAtK": 0.01444550992267737,
+    "users_evaluated": 9992,
+    "catalogue_coverage": 270
+   }
+  },
+  {
+   "alpha": 0.6,
+   "tune": {
+    "precisionAtK": 0.007663868904876101,
+    "recallAtK": 0.040611010265726895,
+    "ndcgAtK": 0.023613482129948224,
+    "meanAveragePrecisionAtK": 0.014360222548844268,
+    "users_evaluated": 10008,
+    "catalogue_coverage": 273
+   },
+   "report": {
+    "precisionAtK": 0.007295836669335468,
+    "recallAtK": 0.03812986661390384,
+    "ndcgAtK": 0.023316716636469236,
+    "meanAveragePrecisionAtK": 0.014398576873592604,
+    "users_evaluated": 9992,
+    "catalogue_coverage": 269
+   }
+  },
+  {
+   "alpha": 0.5,
+   "tune": {
+    "precisionAtK": 0.007793764988009595,
+    "recallAtK": 0.04107920713680147,
+    "ndcgAtK": 0.0239291726147834,
+    "meanAveragePrecisionAtK": 0.01453783880177289,
+    "users_evaluated": 10008,
+    "catalogue_coverage": 273
+   },
+   "report": {
+    "precisionAtK": 0.007265812650120097,
+    "recallAtK": 0.038093837790845415,
+    "ndcgAtK": 0.023199025514191982,
+    "meanAveragePrecisionAtK": 0.014270991339556905,
+    "users_evaluated": 9992,
+    "catalogue_coverage": 269
+   }
+  }
+ ],
+ "best_alpha": 0.5,
+ "ranking_report_half": {
+  "popularity": {
+   "precisionAtK": 0.005614491593274602,
+   "recallAtK": 0.03111918589150376,
+   "ndcgAtK": 0.019043994814032465,
+   "meanAveragePrecisionAtK": 0.012200202433299646,
+   "users_evaluated": 9992,
+   "catalogue_coverage": 15
+  },
+  "als_only": {
+   "precisionAtK": 0.007255804643714972,
+   "recallAtK": 0.037803653262270163,
+   "ndcgAtK": 0.023205046235464592,
+   "meanAveragePrecisionAtK": 0.014360398797117816,
+   "users_evaluated": 9992,
+   "catalogue_coverage": 267
+  },
+  "hybrid_best_alpha": {
+   "precisionAtK": 0.007265812650120097,
+   "recallAtK": 0.038093837790845415,
+   "ndcgAtK": 0.023199025514191982,
+   "meanAveragePrecisionAtK": 0.014270991339556905,
+   "users_evaluated": 9992,
+   "catalogue_coverage": 269
+  }
+ }
+}

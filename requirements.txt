@@ -1,0 +1,5 @@
+pyspark==3.5.3
+numpy>=1.24,<2
+pandas>=2.0,<2.3
+pyarrow>=14,<20
+matplotlib>=3.7

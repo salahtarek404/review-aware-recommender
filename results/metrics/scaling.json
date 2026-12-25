@@ -1,0 +1,1 @@
+{"runs":[{"fraction":0.25,"cores":2,"rows":1157085,"clean_seconds":14.42,"sentiment_fit_seconds":505.79,"als_fit_seconds":35.67},{"fraction":0.5,"cores":2,"rows":2313527,"clean_seconds":10.81,"sentiment_fit_seconds":963,"als_fit_seconds":41.82},{"fraction":1,"cores":2,"rows":4624615,"clean_seconds":24.99,"sentiment_fit_seconds":1876.07,"als_fit_seconds":54.83}]}

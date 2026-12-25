@@ -1,0 +1,443 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage{pgfgantt}
+\usepackage{url}
+\usepackage{array}
+% Course formatting: 1-inch margins, double spacing, page numbers
+\usepackage[letterpaper,margin=1in]{geometry}
+\usepackage{setspace}
+\doublespacing
+\usepackage{fancyhdr}
+\fancyhf{}
+\cfoot{\thepage}
+\renewcommand{\headrulewidth}{0pt}
+\pagestyle{fancy}
+
+% ---------------------------------------------------------------------------
+% after running the pipeline. Search the file for \tbd before submitting.
+\newcommand{\tbd}[1]{\textcolor{red}{[#1]}}
+% Figure that shows a placeholder box until the PNG exists in figures/.
+\newcommand{\plot}[3]{%
+\begin{figure}[t]\centering
+\IfFileExists{figures/#1}{\includegraphics[width=\columnwidth]{figures/#1}}%
+{\fbox{\parbox[c][3.2cm][c]{0.9\columnwidth}{\centering\small\textcolor{red}{Run \texttt{python -m src.p08\_figures}\\and copy \texttt{\detokenize{#1}} into \texttt{paper/figures/}}}}}
+\caption{#2}\label{#3}\end{figure}}
+\lstset{basicstyle=\ttfamily\scriptsize,breaklines=true,frame=single,columns=fullflexible,
+        keywordstyle=\color{blue!60!black},commentstyle=\color{gray},language=Python}
+% ---------------------------------------------------------------------------
+
+\begin{document}
+
+\title{Review-Aware Product Recommendation at Scale:\\ A Spark Pipeline Combining Collaborative Filtering\\ and Text Sentiment on Amazon Reviews}
+
+\author{
+\IEEEauthorblockN{Kerolos Wageh}
+\IEEEauthorblockA{Faculty of Computer Science\\ Nile University, Giza, Egypt\\ k.wageh2317@nu.edu.eg}
+\and
+\IEEEauthorblockN{Peter Safwat}
+\IEEEauthorblockA{Faculty of Computer Science\\ Nile University, Giza, Egypt\\ P.Safwat2377@nu.edu.eg}
+\and
+\IEEEauthorblockN{SalahEldin Mohamed}
+\IEEEauthorblockA{Faculty of Computer Science\\ Nile University, Giza, Egypt\\ S.salah2378@nu.edu.eg}
+\and
+\IEEEauthorblockN{Abdelrhman Mohamed}
+\IEEEauthorblockA{Faculty of Computer Science\\ Nile University, Giza, Egypt\\ A.mohamed2352@nu.edu.eg}
+}
+
+\maketitle
+\thispagestyle{fancy}
+
+\begin{abstract}
+Online stores rank products mainly by star ratings, yet stars are heavily skewed towards five and may hide complaints written in the review text. We present an open-source big-data pipeline that recommends products using both signals. Built on Apache Spark, it ingests the 4.6M-review Video Games category of the Amazon Reviews 2023 corpus into a Parquet data lake, cleans it (validation, de-duplication, spam and outlier handling, price imputation), and trains two Spark MLlib models: a TF-IDF logistic-regression sentiment classifier and an Alternating Least Squares (ALS) collaborative filter. A hybrid re-ranker then blends ALS scores with each product's text sentiment. The sentiment model reaches a macro-F1 of 0.916 (ROC-AUC 0.971). For ranking, implicit-feedback ALS beats a popularity baseline by 22\% on NDCG@10 (0.0232 vs.\ 0.0190), while for rating prediction a simple bias model (RMSE 1.066) outperforms explicit ALS (1.192). Review-aware re-ranking does not improve ranking further, because product-level text sentiment correlates at 0.957 with average stars. Runtime grows roughly linearly with data size, and the full pipeline runs in under two hours on a free two-core cloud machine. Code and documentation are released under the MIT license.
+\end{abstract}
+
+\begin{IEEEkeywords}
+big data, Apache Spark, recommender systems, alternating least squares, sentiment analysis
+\end{IEEEkeywords}
+
+% ===========================================================================
+\section{Introduction}
+% ===========================================================================
+E-commerce platforms generate review data at a scale and speed that single-machine tools cannot handle: the 2023 release of the Amazon Reviews corpus alone holds 571.54 million reviews across 33 categories~\cite{hou2024bridging}. Two properties make this data hard to use well. First, \emph{star ratings are a weak signal}: review ratings follow a J-shaped distribution dominated by five-star scores~\cite{hu2009jshaped}, so a product's average rating says little about what buyers actually experienced. Second, the richer signal---the review text---is unstructured, arrives continuously, and is spread over millions of documents, which is exactly the volume, velocity and variety that defines a big-data problem.
+
+\textbf{Problem statement.} Can a recommender trained on star ratings be improved by what customers \emph{write}, and can the whole process---ingestion, cleaning, model training and evaluation---run reliably on commodity hardware using open big-data tools?
+
+\textbf{Project idea.} We build a review-aware recommender. Spark MLlib's ALS learns user and product preferences from ratings; a Spark ML sentiment classifier reads every review; a hybrid re-ranker combines the two so that products whose text is consistently negative are pushed down even when their stars look good. This follows the course's suggested direction of a recommendation system built with Spark, extended with text analytics.
+
+\textbf{Objectives.} The project's SMART objectives, all due by the project deadline, are:
+\begin{enumerate}
+\item[O1] \emph{Pipeline:} process the full Video Games category (4.6M reviews) end to end, from raw files to evaluated models, on one free cloud machine in under 3 hours.
+\item[O2] \emph{Sentiment:} reach macro-F1 $\geq 0.85$ and ROC-AUC $\geq 0.90$ on held-out reviews.
+\item[O3] \emph{Recommendation:} beat the global-mean baseline on RMSE and the popularity baseline on NDCG@10.
+\item[O4] \emph{Review awareness:} test whether sentiment re-ranking improves NDCG@10 over ALS alone by $\geq 5\%$ relative, measured on users not used for tuning.
+\item[O5] \emph{Scalability:} show that runtime grows at most linearly from 25\% to 100\% of the data.
+\item[O6] \emph{Community:} publish an MIT-licensed repository with documentation and a datasheet.
+\end{enumerate}
+
+\textbf{Dataset.} We use Amazon Reviews 2023~\cite{hou2024bridging} (Table~\ref{tab:dataset}), a public research dataset from the McAuley Lab at UC San Diego. It suits the objectives because it pairs explicit ratings (for ALS) with free text (for sentiment), carries timestamps and is large enough to need distributed processing. We chose the Video Games category so that the full pipeline runs on student laptops; the code takes the category as a parameter, so larger ones such as Electronics (43.9M ratings) run unchanged on a cluster.
+
+\begin{table}[t]\centering
+\caption{Dataset summary (Video Games category)}\label{tab:dataset}
+\small
+\begin{tabular}{@{}p{0.27\columnwidth}p{0.67\columnwidth}@{}}\toprule
+Source & Amazon Reviews 2023, McAuley Lab, UCSD~\cite{hou2024bridging}\\
+Format & JSON Lines, gzip (reviews + product metadata)\\
+Size (published) & 4.6M ratings, 2.8M users, 137.2K items\\
+Size (on disk) & 0.88 GB compressed (777 MB reviews, 99 MB metadata)\\
+Review fields & rating, title, text, user\_id, parent\_asin, timestamp, helpful\_vote, verified\_purchase\\
+Product fields & title, category, store, price, description\\
+Time span & 1998--2023\\
+Access / license & Public download; research use\\\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Contributions.} (1) An end-to-end, reproducible Spark pipeline with a bronze/silver/gold data lake and documented data-quality steps; (2) a review-aware hybrid ranker with an evaluation protocol that separates tuning and reporting users; (3) an analysis of products whose stars and review text disagree; (4) an open-source release with documentation and a datasheet. Section~\ref{sec:related} reviews related work; Section~\ref{sec:method} covers the methodology, from planning, system design, the data lifecycle and pre-processing to the models; Section~\ref{sec:results} reports results; Section~\ref{sec:discussion} discusses them and the project's contribution to the community; and Section~\ref{sec:conclusion} concludes.
+
+% ===========================================================================
+\section{Related Work}\label{sec:related}
+% ===========================================================================
+\textbf{Big-data platforms.} MapReduce~\cite{dean2008mapreduce} and the Hadoop Distributed File System (HDFS)~\cite{shvachko2010hdfs} made fault-tolerant processing of very large datasets on commodity clusters practical. Apache Spark~\cite{zaharia2016spark} keeps data in memory across steps and offers a single engine for SQL and machine learning (MLlib~\cite{meng2016mllib}).
+
+\textbf{Collaborative filtering.} Matrix factorization became the standard rating-prediction approach after the Netflix Prize~\cite{koren2009matrix}. Alternating Least Squares parallelises well because each step solves independent least-squares problems per user or per item~\cite{zhou2008als}; Hu et al.\ extended it to implicit feedback~\cite{hu2008implicit}. Spark MLlib's ALS implements the explicit and implicit variants with block partitioning.
+
+\textbf{Reviews in recommendation and sentiment.} Opinion mining has a long history~\cite{pang2008opinion}. McAuley and Leskovec showed that review text explains rating dimensions that ratings alone miss~\cite{mcauley2013hidden}, and the Amazon review corpora from the same group are standard benchmarks~\cite{he2016ups,hou2024bridging}. Review quality is a known problem: ratings are J-shaped~\cite{hu2009jshaped} and some reviews are spam~\cite{jindal2008opinion}, which motivates our noise filters.
+
+\textbf{Gap.} Most published review-aware recommenders are single-machine research models evaluated offline. Our work focuses on the systems side: an end-to-end distributed pipeline, from raw files to evaluated models, built only on open tools and documented so that others can reproduce it.
+
+% ===========================================================================
+\section{Methodology}\label{sec:method}
+This section follows the project from planning to modelling: the plan (Section~\ref{sec:plan}), the system design (Section~\ref{sec:design}), the data lifecycle (Section~\ref{sec:lifecycle}), pre-processing (Section~\ref{sec:prep}) and the analytical methods (Sections~\ref{sec:sent}--\ref{sec:opt}).
+
+\subsection{Project Planning}\label{sec:plan}
+% ===========================================================================
+\textbf{Timeline.} Fig.~\ref{fig:gantt} shows the plan. A 10\% sample run de-risks the code before the full run, and writing runs in parallel with computation.
+
+\begin{figure}[t]\centering
+\resizebox{\columnwidth}{!}{%
+\begin{ganttchart}[hgrid, vgrid, x unit=1.4cm, y unit chart=0.5cm, y unit title=0.55cm, bar height=0.55,
+  bar/.append style={fill=blue!45}, milestone/.append style={fill=red!70},
+  group/.append style={fill=black!70}, group right shift=0, group top shift=0.6, group height=0.3, group peaks height=0.15,
+  title label font=\small\bfseries, bar label font=\small, group label font=\small\bfseries, milestone label font=\small\itshape]{1}{6}
+\gantttitle{Day 1}{2}\gantttitle{Day 2}{2}\gantttitle{Day 3}{2}\\
+\ganttgroup{Phases 1--2: idea, plan, design}{1}{2}\\
+\ganttbar{Idea, objectives, dataset}{1}{1}\\
+\ganttbar{Set-up, download, ingestion (KW)}{1}{2}\\
+\ganttbar{Architecture, lifecycle, risks}{2}{2}\\
+\ganttmilestone{10\% sample run passes}{2}\\
+\ganttgroup{Phase 3: build and evaluate}{3}{6}\\
+\ganttbar{Full pre-processing (PS)}{3}{3}\\
+\ganttbar{Sentiment, ALS, hybrid (SM)}{3}{4}\\
+\ganttbar{Scaling test, figures (KW, SM)}{4}{5}\\
+\ganttbar{Paper and repository (AM, all)}{4}{6}\\
+\ganttmilestone{Submission}{6}
+\end{ganttchart}}
+\caption{Project timeline in half-day slots. Initials refer to the team members in Table~\ref{tab:resources}.}\label{fig:gantt}
+\end{figure}
+
+\textbf{Resources.} Table~\ref{tab:resources} lists hardware, software, budget and roles. The budget is zero: all software is open source, and the pipeline runs on the free tier of Google Colab or on the team's own laptops.
+
+\begin{table}[t]\centering
+\caption{Resource allocation}\label{tab:resources}
+\small
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{0.36\columnwidth}>{\raggedright\arraybackslash}p{0.6\columnwidth}@{}}\toprule
+Hardware & Google Colab free tier (12.7 GB RAM, 2 CPU cores); team laptops for development\\
+Software & Python, Apache Spark 3.5 (Spark SQL, MLlib), Parquet, Matplotlib, Git/GitHub, Overleaf\\
+Budget & USD 0 (open source, free tiers)\\\midrule
+Kerolos Wageh (KW): data engineering & Set-up, download, ingestion, scaling test\\
+Peter Safwat (PS): data quality & Cleaning, validation, data-quality report\\
+SalahEldin Mohamed (SM): machine learning & Sentiment model, ALS, hybrid ranker\\
+Abdelrhman Mohamed (AM): paper lead & Paper, figures, GitHub repository\\\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Risks.} Table~\ref{tab:risks} lists the main risks and their mitigations.
+
+\begin{table}[t]\centering
+\caption{Risk assessment (L = likelihood, I = impact)}\label{tab:risks}
+\begin{tabular}{@{}p{0.27\columnwidth}cc p{0.47\columnwidth}@{}}\toprule
+Risk & L & I & Mitigation\\\midrule
+Out of memory & H & H & Sample-fraction switch; Parquet; capped training size; tuned shuffle partitions\\
+Full run too slow for deadline & M & H & 10\% trial first; quick (single-configuration) mode\\
+Dataset link changes or download fails & M & M & Official source; resumable download\\
+Code or environment differences & M & M & One notebook; pinned library versions\\
+Privacy of reviewers & L & H & Anonymised IDs only; no re-identification; code-only release\\
+Data loss or session reset & M & M & Raw files kept; every layer re-buildable from the previous one\\\bottomrule
+\end{tabular}
+\end{table}
+
+% ===========================================================================
+\subsection{System Design}\label{sec:design}
+% ===========================================================================
+Fig.~\ref{fig:arch} shows the architecture. It follows a \emph{lakehouse} layout: raw files are converted once into columnar Parquet (bronze), cleaned (silver) and turned into model-ready tables (gold). The storage location is one setting (\texttt{DATA\_ROOT}), so the same code can write to a local disk or to HDFS on a cluster.
+
+\begin{figure*}[t]\centering
+\resizebox{\textwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize, node distance=4mm and 11mm,
+  box/.style={draw, rounded corners=2pt, align=center, minimum height=9mm, minimum width=19mm, fill=white},
+  store/.style={box, fill=blue!8}, proc/.style={box, fill=orange!12}, serve/.style={box, fill=green!10},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[box] (src) {Amazon Reviews\\2023 (JSONL.gz)};
+\node[store, right=of src] (bronze) {Bronze\\raw Parquet};
+\node[store, right=of bronze] (silver) {Silver\\clean reviews,\\products};
+\node[store, right=of silver] (gold) {Gold\\labels, k-core\\ratings};
+\node[proc, right=10mm of gold, yshift=8mm] (sent) {MLlib: TF-IDF +\\logistic regression};
+\node[proc, right=10mm of gold, yshift=-8mm] (als) {MLlib: ALS};
+\node[proc, right=of sent, yshift=-8mm] (hyb) {Hybrid\\re-ranker};
+\node[serve, right=of hyb] (out) {Metrics, figures,\\tables (JSON, PNG, CSV)};
+\begin{scope}[on background layer]
+\node[draw, dashed, rounded corners, fit=(bronze)(gold), inner sep=6pt, label={[font=\scriptsize]above:Data lake (Parquet on local disk or HDFS)}] {};
+\end{scope}
+\draw[arr] (src) -- node[above, font=\scriptsize]{ingest} (bronze);
+\draw[arr] (bronze) -- node[above, font=\scriptsize]{Spark SQL} (silver);
+\draw[arr] (silver) -- (gold);
+\draw[arr] (gold) -- (sent); \draw[arr] (gold) -- (als);
+\draw[arr] (sent) -- (hyb); \draw[arr] (als) -- (hyb);
+\draw[arr] (hyb) -- (out);
+\end{tikzpicture}}
+\caption{System architecture. Raw files are refined through three data-lake layers; two MLlib models feed the hybrid re-ranker; every result is written to files used in this paper.}\label{fig:arch}
+\end{figure*}
+
+\textbf{Technology choices.} \emph{Spark} is the processing engine because it covers SQL cleaning and machine learning in one framework, keeps intermediate data in memory, and scales from \texttt{local[*]} on one machine to a cluster without code changes. \emph{Parquet} cuts storage and I/O because it is columnar, compressed and supports predicate push-down; the pipeline reads the JSON once and Parquet afterwards. \emph{MLlib} provides distributed implementations of the models we need (logistic regression, Naive Bayes, ALS) and their evaluators. \emph{Matplotlib} produces the figures from saved metrics.
+
+\textbf{Scalability and flexibility.} All heavy steps are data-parallel Spark jobs; the number of shuffle partitions, driver memory and sample fraction are settings, not code. The category is a parameter, so moving from 4.6M to 43.9M reviews (Electronics) needs only more memory or workers, and the storage path can point to HDFS on a cluster.
+
+% ===========================================================================
+\subsection{Data Lifecycle}\label{sec:lifecycle}
+% ===========================================================================
+Fig.~\ref{fig:lifecycle} summarises how data moves through the system.
+
+\begin{figure}[t]\centering
+\resizebox{\columnwidth}{!}{%
+\begin{tikzpicture}[font=\footnotesize, node distance=3.5mm,
+  st/.style={draw, rounded corners=2pt, minimum height=7mm, align=left, text width=0.9\columnwidth, inner sep=3pt, fill=blue!6},
+  arr/.style={-{Stealth[length=2mm]}, thick}]
+\node[st] (a) {\textbf{Acquire:} HTTPS download of reviews + metadata from the official source};
+\node[st, below=of a] (b) {\textbf{Store:} bronze Parquet (schema enforced, corrupt lines kept for audit)};
+\node[st, below=of b] (c) {\textbf{Process:} Spark SQL cleaning $\rightarrow$ silver; features, labels, k-core $\rightarrow$ gold};
+\node[st, below=of c] (d) {\textbf{Analyse:} MLlib training and evaluation};
+\node[st, below=of d] (e) {\textbf{Visualise:} metrics (JSON) $\rightarrow$ Matplotlib figures and tables};
+\node[st, below=of e, fill=red!6] (f) {\textbf{Secure:} pseudonymous IDs, private storage, code-only release, deletion after course};
+\foreach \x/\y in {a/b,b/c,c/d,d/e} \draw[arr] (\x) -- (\y);
+\end{tikzpicture}}
+\caption{Data lifecycle from acquisition to visualisation, with security applied at every stage.}\label{fig:lifecycle}
+\end{figure}
+
+\textbf{Acquisition.} Reviews and product metadata are downloaded over HTTPS from the dataset's official repository as two gzip-compressed JSON Lines files.
+
+\textbf{Storage.} Ingestion applies an explicit schema (no costly schema inference), keeps malformed lines in a \texttt{\_corrupt\_record} column for auditing, and writes partitioned Parquet. Because gzip files cannot be split, they are read by one task and immediately repartitioned so that all later stages run in parallel.
+
+\textbf{Processing and visualisation.} Silver and gold tables are produced by Spark SQL and MLlib (Sections~\ref{sec:prep}--\ref{sec:opt}). Every metric is written to JSON files from which the figures and tables in this paper are generated, so each reported number can be traced to the run that produced it.
+
+\textbf{Security and privacy.} Reviewers appear only as opaque, dataset-assigned IDs; we do not attempt to link them to real identities, and no individual reviews are published. The data stay in the team's private workspace, the public repository contains code only, and raw and derived data are deleted after the course, in line with the dataset's research-use terms.
+
+% ===========================================================================
+\subsection{Data Pre-processing}\label{sec:prep}
+% ===========================================================================
+Table~\ref{tab:prep} traces the number of rows through each step; all counts are logged automatically.
+
+\begin{table}[t]\centering
+\caption{Data-quality funnel (reviews)}\label{tab:prep}
+\small
+\begin{tabular}{@{}p{0.66\columnwidth}r@{}}\toprule
+Step & Rows\\\midrule
+Raw reviews ingested & 4{,}624{,}615\\
+After dropping malformed JSON lines & 4{,}624{,}615\\
+After validity checks (IDs, rating, dates) & 4{,}624{,}615\\
+After exact duplicate removal & 4{,}570{,}962\\
+After same-text duplicate removal & 4{,}567{,}195\\
+After spam/noise filters & 4{,}554{,}062\\
+\quad burst users removed & 152\\
+\quad template texts removed & 380\\
+Clean reviews (silver) & 4{,}554{,}062\\
+\quad with usable text ($\geq$3 words) & 4{,}499{,}932\\
+Labelled for sentiment (1--2 vs.\ 4--5 stars) & 4{,}165{,}523\\
+ALS ratings after 5-core filtering & 804{,}130\\
+\quad users / items & 94{,}337 / 25{,}382\\
+\quad matrix density & 0.034\%\\\bottomrule
+\end{tabular}
+\end{table}
+
+\textbf{Missing values.} Rows without a user ID, product ID, rating or timestamp cannot be used by any model and are dropped; in this category none of these fields was missing, so the check removed no rows. Missing titles or text become empty strings, and missing helpful votes become zero. The metadata is much less complete: 75{,}309 of 137{,}269 products (54.9\%) lack a usable price; prices are parsed from free text (e.g.\ ``\$12.99'', ``None''), non-positive values are treated as missing, and gaps are filled with the median price of the product's category, with a flag recording that the value is imputed.
+
+\textbf{Duplicates.} We remove exact duplicates (same user, product and timestamp) and repeated posts of the same text by the same user for the same product. For ALS, a user's repeated ratings of one product are reduced to the most recent.
+
+\textbf{Noise and spam.} Following work on opinion spam~\cite{jindal2008opinion}, two simple, explainable filters remove likely non-genuine reviews: accounts that post $\geq$30 reviews on a single day (\emph{bursts}), and identical texts of eight or more words posted by five or more different accounts (\emph{templates}).
+
+\textbf{Outliers.} Helpful votes are heavy-tailed, so they are capped at Spark's approximate 99.9th percentile (10{,}369 votes) and log-transformed. Reviews longer than 400 words (82{,}219 reviews, 1.8\% of those with text) are truncated to their first 400 words for modelling, which bounds memory use without losing their opening, usually the most informative part. Timestamps outside 1996--2023 are rejected.
+
+\textbf{Text normalisation and features.} Text is lower-cased; HTML tags and entities, URLs and punctuation are removed, while apostrophes are kept so that negations such as ``don't'' survive. English stop words are removed \emph{except} negations and intensifiers (``not'', ``never'', ``very''), because removing them flips meaning. Unigrams and bigrams (capturing ``not good'') are hashed into $2^{18}$ features and weighted by TF-IDF.
+
+\textbf{Labels and imbalance.} Ratings of 4--5 become positive and 1--2 negative; 3-star reviews are left out of training but still scored. Because 80.2\% of labelled reviews are positive, training uses class weights $w_c = 0.5/p_c$, where $p_c$ is the share of class $c$.
+
+\textbf{Interaction matrix.} For ALS we keep a 5-core: every user and product has at least five ratings, repeated until stable. This removes users with too little history to learn from and reduces the matrix from 4{,}542{,}509 to 804{,}130 ratings (94{,}337 users, 25{,}382 products). The 5-core removes most users because 2.76 million reviewers wrote very few reviews, which is typical of e-commerce data. String IDs are mapped to integers with \texttt{StringIndexer}, as ALS requires.
+
+% ===========================================================================
+% ===========================================================================
+\subsection{Sentiment classification}\label{sec:sent}
+We compare a majority-class baseline, multinomial Naive Bayes on term counts, and logistic regression on TF-IDF features (L2 penalty $\lambda=0.01$, 50 iterations; optional grid over $\lambda \in \{0.001, 0.01, 0.1\}$ and elastic-net mixing $\{0, 0.5\}$). The full model is a single Spark ML \texttt{Pipeline}, so the identical transformation is reused for training and for scoring every review:
+
+\begin{lstlisting}
+stages = [RegexTokenizer(inputCol="clean_text", outputCol="tokens", pattern=r"\s+"),
+  StopWordsRemover(inputCol="tokens", outputCol="words", stopWords=stop_minus_negations),
+  NGram(n=2, inputCol="words", outputCol="bigrams"),
+  SQLTransformer(statement="SELECT *, concat(words, bigrams) AS terms FROM __THIS__"),
+  HashingTF(inputCol="terms", outputCol="tf", numFeatures=1 << 18),
+  IDF(inputCol="tf", outputCol="features", minDocFreq=5),
+  LogisticRegression(weightCol="weight", regParam=0.01, maxIter=50)]
+\end{lstlisting}
+
+Data are split 80/20 at random with a fixed seed. We report accuracy, per-class and macro F1, and ROC-AUC; macro-F1 is the main metric because the classes are imbalanced. The trained model assigns each review a probability $p_r = P(\text{positive}\mid\text{text})$.
+
+\subsection{Collaborative filtering with ALS}
+ALS factorises the rating matrix into user vectors $\mathbf{x}_u$ and item vectors $\mathbf{y}_i$ of rank $k$ by minimising
+\begin{equation}
+\begin{split}
+\min_{X,Y}\;&\sum_{(u,i)\in\mathcal{R}}\left(r_{ui}-\mathbf{x}_u^{\top}\mathbf{y}_i\right)^2\\
+&+\lambda\Big(\sum_u n_u\lVert\mathbf{x}_u\rVert^2+\sum_i n_i\lVert\mathbf{y}_i\rVert^2\Big),
+\end{split}
+\end{equation}
+alternating closed-form least-squares updates for users and items~\cite{zhou2008als,koren2009matrix}; $n_u$ and $n_i$ are the numbers of ratings. Each update is independent per user (or item), which Spark distributes across partitions. We use non-negative factors, drop users or items unseen in training at prediction time (cold start), checkpoint every five iterations to keep the lineage short, and select $k\in\{10,20\}$ and $\lambda\in\{0.2,0.5,1.0\}$ on a validation split (15\% of the training data). A first run with $\lambda\in\{0.05,0.1\}$ over-fitted the very sparse matrix (validation RMSE 1.28--1.39, worse than predicting the mean), which is why stronger regularisation is used.
+
+\textbf{Implicit ALS for ranking.} Explicit ALS minimises rating error, but on sparse data its top-ranked items are often obscure products with a few enthusiastic ratings. For the top-10 lists we therefore also train implicit-feedback ALS~\cite{hu2008implicit}, which treats every rating as an interaction with confidence $1+\alpha r_{ui}$ and learns which products a user is likely to engage with. The confidence weight $\alpha\in\{1,10,40\}$ is chosen by NDCG@10 on the validation split (rank 20, $\lambda=0.1$, 10 iterations).
+
+\textbf{Baselines.} For rating prediction: the global mean $\mu$ and a damped bias model $\hat r_{ui}=\mu+b_u+b_i$ with $b_i=\sum_u (r_{ui}-\mu)/(n_i+10)$ and $b_u$ defined analogously. For ranking: recommending the most-rated items the user has not yet rated.
+
+\subsection{Review-aware hybrid re-ranking}
+Each product receives a smoothed text-sentiment score
+\begin{equation}
+s_i=\frac{\sum_{r\in\mathcal{T}_i}p_r + m\,\bar p}{|\mathcal{T}_i|+m},\qquad m=10,
+\end{equation}
+where $\mathcal{T}_i$ are its reviews with text and $\bar p$ the global mean, so that products with few reviews are pulled towards the average. For each user we take the 100 best implicit-ALS candidates not already rated, scale their scores to $a_{ui}\in[0,1]$ by min-max normalisation within the user's list, and rank by
+\begin{equation}
+\text{score}(u,i)=\alpha\,a_{ui}+(1-\alpha)\,s_i,
+\end{equation}
+with $\alpha\in\{1.0,0.9,\dots,0.5\}$. To avoid tuning on the test set, evaluation users are split in two halves by a hash of their ID: $\alpha$ is chosen on one half and results are reported on the other.
+
+\subsection{Ranking evaluation}
+For 20{,}000 randomly sampled test users, the relevant set $G_u$ is the items they rated 4 or 5 in the test split. With top-10 list $L_u$, we report Precision@10 $=|L_u\cap G_u|/10$, Recall@10 $=|L_u\cap G_u|/|G_u|$, NDCG@10~\cite{jarvelin2002cumulated}, MAP@10 and catalogue coverage (distinct items recommended), all computed with Spark's \texttt{RankingEvaluator}.
+
+\subsection{Big-data optimisations}\label{sec:opt}
+Explicit schemas avoid an extra pass over the raw JSON; Parquet gives column pruning and compression; adaptive query execution coalesces small shuffle partitions; small dimension tables (spam lists, category medians, popular items) are broadcast to avoid shuffles; iterative steps (k-core, ALS) use checkpoints to cut lineage; and expensive intermediate tables are cached only while reused. A scaling experiment re-runs cleaning, sentiment training and ALS on 25, 50 and 100\% of the data.
+
+% ===========================================================================
+\section{Results}\label{sec:results}
+% ===========================================================================
+% Numbers below come from output/metrics/<category>/*.json of the full run:
+%   preprocess.json, sentiment.json, recommender.json, hybrid.json, scaling.json
+\subsection{Data overview}
+Fig.~\ref{fig:rating} shows the rating distribution of the 4.55M clean reviews: 61.1\% give five stars and 12.8\% one star, with few in between, the J-shape reported in the literature~\cite{hu2009jshaped}. Review volume grew sharply after 2012 and peaked in 2020 (515K reviews; Fig.~\ref{fig:years}); the 2023 total is partial because the corpus ends in September 2023. Most reviews are short: 36\% of reviews with text have fewer than 20 words.
+
+\plot{fig_rating_dist.png}{Distribution of star ratings in the clean reviews.}{fig:rating}
+\plot{fig_reviews_per_year.png}{Number of reviews per year.}{fig:years}
+
+\subsection{Sentiment classification}
+Table~\ref{tab:sent} compares the classifiers on 199{,}942 held-out reviews (trained on 800{,}827). Logistic regression is best on every metric: accuracy 0.946, macro-F1 0.916 and ROC-AUC 0.971. Its negative-class F1 of 0.866 (precision 0.849, recall 0.883) shows that class weighting lets it find the minority class that the majority baseline misses entirely: that baseline reaches 80.1\% accuracy by always answering ``positive'' but has a macro-F1 of only 0.445. Naive Bayes is close on accuracy and F1 but its ROC-AUC is low (0.633) because its scores are poorly calibrated for ranking, even though its hard decisions are mostly right. Fig.~\ref{fig:cm} gives the confusion matrix. The terms with the most negative weights are ``two stars'', ``one star'', ``not good'', ``not worth'' and ``disappointed''; the most positive are ``five stars'', ``great'', ``love'' and ``perfect''. Bigrams such as ``not good'' and ``not bad'' (positive) confirm that keeping negations was worthwhile. Phrases like ``five stars'' come from review titles that Amazon fills in automatically, so part of the signal mirrors the star rating itself; this is a limitation of star-derived labels.
+
+\begin{table}[t]\centering
+\caption{Sentiment classification on held-out reviews}\label{tab:sent}
+\footnotesize\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lccccc@{}}\toprule
+Model & Acc. & F1$_{neg}$ & F1$_{pos}$ & Macro-F1 & AUC\\\midrule
+Majority class & 0.801 & 0.000 & 0.890 & 0.445 & 0.500\\
+Naive Bayes & 0.932 & 0.843 & 0.957 & 0.900 & 0.633\\
+Logistic regression & \textbf{0.946} & \textbf{0.866} & \textbf{0.966} & \textbf{0.916} & \textbf{0.971}\\\bottomrule
+\end{tabular}
+\end{table}
+
+\plot{fig_confusion.png}{Normalised confusion matrix of the logistic-regression sentiment model.}{fig:cm}
+
+\subsection{Rating prediction and ranking}
+The explicit-ALS grid search (Fig.~\ref{fig:grid}) selected rank 20 and $\lambda=0.2$ (validation RMSE 1.235); $\lambda=1.0$ under-fitted (1.466). Table~\ref{tab:rmse} reports test RMSE on 160{,}734 held-out ratings. ALS does not beat simple baselines here: its RMSE of 1.192 equals the global mean's, and the damped bias model is clearly best (1.066). With a density of 0.034\% most users have only 5--10 ratings, too few to learn 20 personal factors, whereas the bias model only needs one number per user and per product.
+
+Ranking tells a different story (Table~\ref{tab:rank}, Fig.~\ref{fig:ranking}). Explicit ALS ranked very poorly (NDCG@10 of 0.0002 on all 20{,}000 test users) because its highest predicted ratings go to obscure products with a few 5-star ratings. Implicit ALS fixes this: with $\alpha=1$, chosen on the validation split, it reaches NDCG@10 of 0.0232 against 0.0190 for the popularity baseline on the reporting users (+22\%), with similar gains in precision (+29\%) and recall (+21\%), and it recommends 267 distinct products instead of the same 15. Absolute values are low, as is usual for top-10 metrics over 25{,}382 products when each user has only a couple of held-out favourites.
+
+Adding text sentiment did not improve ranking further. On the tuning half, the best weight was $\alpha=0.5$ (NDCG@10 0.0239 vs.\ 0.0231 for ALS alone), but on the reporting half the difference vanished (0.02320 vs.\ 0.02321; Fig.~\ref{fig:alpha}). The small gain seen during tuning was therefore noise, which is exactly what the split protocol is designed to reveal.
+
+\plot{fig_als_grid.png}{ALS validation RMSE by rank and regularisation.}{fig:grid}
+
+\begin{table}[t]\centering
+\caption{Rating prediction on the test split}\label{tab:rmse}
+\begin{tabular}{@{}lc@{}}\toprule
+Model & RMSE\\\midrule
+Global mean & 1.192\\
+Bias baseline ($\mu+b_u+b_i$) & \textbf{1.066}\\
+Explicit ALS (rank 20, $\lambda=0.2$) & 1.192\\\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]\centering
+\caption{Top-10 recommendation quality on the reporting half of the test users (9{,}992 users). Coverage = distinct products recommended.}\label{tab:rank}
+\scriptsize\setlength{\tabcolsep}{2pt}
+\begin{tabular}{@{}lccccc@{}}\toprule
+Method & P@10 & R@10 & NDCG@10 & MAP@10 & Cov.\\\midrule
+Popularity & 0.0056 & 0.0311 & 0.0190 & 0.0122 & 15\\
+Impl.\ ALS ($\alpha{=}1$) & 0.0073 & 0.0378 & \textbf{0.0232} & \textbf{0.0144} & 267\\
+Hybrid ($\alpha{=}0.5$) & 0.0073 & \textbf{0.0381} & \textbf{0.0232} & 0.0143 & 269\\\bottomrule
+\end{tabular}
+\end{table}
+
+\plot{fig_ranking.png}{Ranking metrics of the popularity baseline, implicit ALS and the review-aware hybrid (reporting users).}{fig:ranking}
+\plot{fig_alpha.png}{NDCG@10 as the weight of text sentiment grows (lower $\alpha$), on the tuning and reporting halves of the test users.}{fig:alpha}
+
+\subsection{Stars versus text}
+Across products with at least 20 text reviews, the correlation between average stars and mean text sentiment is 0.957 (Fig.~\ref{fig:stars}): for most products, stars and text agree. Gaps exist but are moderate. No product with at least 50 text reviews and a 4-star average has mean text sentiment below 0.6; the largest gaps (\texttt{results/tables/mismatch\_products.csv} in the repository) are mostly replacement parts and accessories, for example a Logitech USB receiver with 4.38 stars but text sentiment of 0.70, where reviewers give good ratings while describing fitting or compatibility problems. Our initial hypothesis that many highly rated products hide strongly negative text is therefore \emph{not} supported in this category.
+
+\plot{fig_stars_vs_text.png}{Average star rating versus mean text sentiment for a random sample of products with at least 20 text reviews.}{fig:stars}
+
+\subsection{Scalability}
+Fig.~\ref{fig:scaling} shows runtimes for 25\%, 50\% and 100\% of the reviews (1.16M, 2.31M and 4.62M) on two CPU cores. Sentiment training, the heaviest step, took 506~s, 963~s and 1{,}876~s: doubling the data multiplies the time by 1.9 and quadrupling it by 3.7, i.e.\ slightly better than linear. ALS training grew only from 36~s to 55~s because the 5-core matrix grows more slowly than the raw data, and the cleaning query stayed under 25~s at every size thanks to Parquet's columnar reads. The full pipeline (ingestion, pre-processing, both models and the hybrid step) completed in under two hours on the free Colab machine, of which pre-processing took 47 minutes.
+
+\plot{fig_scaling.png}{Runtime of the three heaviest steps as data size grows.}{fig:scaling}
+
+% ===========================================================================
+\section{Discussion}\label{sec:discussion}
+% ===========================================================================
+% Write this section after the results are in. Keep every sentence true to the numbers.
+\textbf{Objectives.} O1 was met: the full category ran end to end in under two hours on a free two-core machine (target: three hours). O2 was met: macro-F1 0.916 and ROC-AUC 0.971 (targets 0.85 and 0.90). O3 was met for ranking but not for rating prediction: implicit ALS beat the popularity baseline by 22\% on NDCG@10, while explicit ALS only matched the global mean on RMSE and lost to the bias model. O4 was not met: sentiment re-ranking left NDCG@10 unchanged on users not used for tuning. O5 was met: sentiment training time grew 1.9$\times$ for twice the data and 3.7$\times$ for four times the data. O6 is met by the public repository described below.
+
+\textbf{Interpretation.} The two halves of the project lead to two different lessons. First, the review text is highly informative about the review itself, since a linear model on TF-IDF features recovers the sentiment of a review almost perfectly, but at product level it repeats what the stars already say (correlation 0.957). A product's average text sentiment therefore adds little new information to a recommender that already uses ratings, which explains why the hybrid did not help. Text would be more useful for signals that stars do not capture, such as \emph{which} aspect (battery, compatibility, price) customers praise or criticise. Second, on very sparse e-commerce data the choice of model formulation matters more than tuning: explicit ALS predicts stars no better than the mean and ranks worse than popularity, while the same algorithm in its implicit form clearly beats popularity. This matches the common observation that for sparse data, bias models and implicit-feedback models are hard to beat. The scaling results show slightly better than linear growth for the heaviest step, which is expected for data-parallel Spark jobs whose fixed start-up costs are shared across more data.
+
+\textbf{Limitations.} Random splits can place a user's later ratings in training and earlier ones in testing; a temporal split would be stricter. Star-derived labels are noisy, especially for 4-star reviews that still complain. Feature hashing allows collisions between terms. Experiments ran on one machine, so cluster-level speed-up is extrapolated rather than measured. ALS cannot recommend for brand-new users or items, and the 5-core filter excludes the many users with fewer than five ratings, so results describe active users only. Sentiment labels are partly leaked through auto-generated titles such as ``Five Stars''.
+
+\subsection{Contribution to the Community}
+\textbf{Open source.} The full code and documentation are public under the MIT license at \url{https://github.com/salahtarek404/review-aware-recommender}. Anyone can reproduce every number in this paper by running one Colab notebook or one script, change the category or the models, or reuse single components such as the data-quality step or the sentiment pipeline.
+
+\textbf{Reusable assets.} We provide (i) a documented data-quality funnel that other students can apply to any Amazon category; (ii) a datasheet~\cite{gebru2021datasheets} describing the data, its biases and its terms; and (iii) a list of products whose stars and text disagree, which can serve as a starting point for research on rating inflation.
+
+\textbf{Ethics and social impact.} Showing shoppers what reviews actually say, rather than only stars, can reduce misleading purchases. At the same time, we (1) never attempt to re-identify anonymised reviewers; (2) report catalogue coverage because collaborative filtering favours popular items and can disadvantage small sellers; (3) filter obvious spam while acknowledging that sophisticated fake reviews remain; and (4) respect the dataset's research-use terms by distributing code only. The pipeline also shows that meaningful big-data work is possible at zero cost with open tools, which lowers the barrier for students in regions with limited cloud budgets.
+
+% ===========================================================================
+\section{Conclusion and Future Work}\label{sec:conclusion}
+% ===========================================================================
+We built and evaluated an end-to-end, open-source big-data system that combines Spark MLlib collaborative filtering with review-text sentiment on 4.6M Amazon reviews. The sentiment model reached a macro-F1 of 0.916, implicit ALS beat the popularity baseline by 22\% on NDCG@10, and runtime grew roughly linearly with data size. Two results were negative and are reported as such: explicit ALS did not beat a simple bias model on rating error, and blending in product-level text sentiment did not improve rankings, because that sentiment largely mirrors the stars. Future work includes aspect-level sentiment (which features customers praise or criticise), temporal evaluation splits, combining the bias model with implicit ALS, a multi-node cluster run on the largest categories, and an Arabic-language version for Egyptian e-commerce platforms.
+
+\section*{Acknowledgment}
+We thank the McAuley Lab at UC San Diego for publishing the Amazon Reviews 2023 dataset, and the course instructors of CSCI461.
+
+\begin{thebibliography}{99}
+\bibitem{hou2024bridging} Y. Hou, J. Li, Z. He, A. Yan, X. Chen, and J. McAuley, ``Bridging language and items for retrieval and recommendation,'' \emph{arXiv preprint arXiv:2403.03952}, 2024, doi: 10.48550/arXiv.2403.03952.
+\bibitem{hu2009jshaped} N. Hu, J. Zhang, and P. A. Pavlou, ``Overcoming the J-shaped distribution of product reviews,'' \emph{Commun. ACM}, vol. 52, no. 10, pp. 144--147, 2009, doi: 10.1145/1562764.1562800.
+\bibitem{dean2008mapreduce} J. Dean and S. Ghemawat, ``MapReduce: Simplified data processing on large clusters,'' \emph{Commun. ACM}, vol. 51, no. 1, pp. 107--113, 2008, doi: 10.1145/1327452.1327492.
+\bibitem{shvachko2010hdfs} K. Shvachko, H. Kuang, S. Radia, and R. Chansler, ``The Hadoop distributed file system,'' in \emph{Proc. IEEE 26th Symp. Mass Storage Systems and Technologies (MSST)}, 2010, pp. 1--10, doi: 10.1109/MSST.2010.5496972.
+\bibitem{zaharia2016spark} M. Zaharia \emph{et al.}, ``Apache Spark: A unified engine for big data processing,'' \emph{Commun. ACM}, vol. 59, no. 11, pp. 56--65, 2016, doi: 10.1145/2934664.
+\bibitem{meng2016mllib} X. Meng \emph{et al.}, ``MLlib: Machine learning in Apache Spark,'' \emph{J. Mach. Learn. Res.}, vol. 17, no. 34, pp. 1--7, 2016, [Online]. Available: \url{https://jmlr.org/papers/v17/15-237.html}.
+\bibitem{koren2009matrix} Y. Koren, R. Bell, and C. Volinsky, ``Matrix factorization techniques for recommender systems,'' \emph{Computer}, vol. 42, no. 8, pp. 30--37, 2009, doi: 10.1109/MC.2009.263.
+\bibitem{zhou2008als} Y. Zhou, D. Wilkinson, R. Schreiber, and R. Pan, ``Large-scale parallel collaborative filtering for the Netflix prize,'' in \emph{Algorithmic Aspects in Information and Management (AAIM)}, LNCS 5034, 2008, pp. 337--348, doi: 10.1007/978-3-540-68880-8\_32.
+\bibitem{hu2008implicit} Y. Hu, Y. Koren, and C. Volinsky, ``Collaborative filtering for implicit feedback datasets,'' in \emph{Proc. IEEE Int. Conf. Data Mining (ICDM)}, 2008, pp. 263--272, doi: 10.1109/ICDM.2008.22.
+\bibitem{pang2008opinion} B. Pang and L. Lee, ``Opinion mining and sentiment analysis,'' \emph{Found. Trends Inf. Retr.}, vol. 2, no. 1--2, pp. 1--135, 2008, doi: 10.1561/1500000011.
+\bibitem{mcauley2013hidden} J. McAuley and J. Leskovec, ``Hidden factors and hidden topics: Understanding rating dimensions with review text,'' in \emph{Proc. 7th ACM Conf. Recommender Systems (RecSys)}, 2013, pp. 165--172, doi: 10.1145/2507157.2507163.
+\bibitem{he2016ups} R. He and J. McAuley, ``Ups and downs: Modeling the visual evolution of fashion trends with one-class collaborative filtering,'' in \emph{Proc. 25th Int. Conf. World Wide Web (WWW)}, 2016, pp. 507--517, doi: 10.1145/2872427.2883037.
+\bibitem{jindal2008opinion} N. Jindal and B. Liu, ``Opinion spam and analysis,'' in \emph{Proc. Int. Conf. Web Search and Data Mining (WSDM)}, 2008, pp. 219--230, doi: 10.1145/1341531.1341560.
+\bibitem{jarvelin2002cumulated} K. J\"arvelin and J. Kek\"al\"ainen, ``Cumulated gain-based evaluation of IR techniques,'' \emph{ACM Trans. Inf. Syst.}, vol. 20, no. 4, pp. 422--446, 2002, doi: 10.1145/582415.582418.
+\bibitem{gebru2021datasheets} T. Gebru \emph{et al.}, ``Datasheets for datasets,'' \emph{Commun. ACM}, vol. 64, no. 12, pp. 86--92, 2021, doi: 10.1145/3458723.
+\end{thebibliography}
+
+\end{document}
